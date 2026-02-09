@@ -10,37 +10,51 @@ import re
 import shutil
 
 
+def load_known_contacts(vault_path: str) -> set[str]:
+    """Load known/trusted contacts from Company_Handbook.md or a contacts file."""
+    known = set()
+
+    # Check for a known_contacts.txt file
+    contacts_file = Path(vault_path) / 'known_contacts.txt'
+    if contacts_file.exists():
+        for line in contacts_file.read_text(encoding='utf-8').splitlines():
+            email = line.strip().lower()
+            if email and not email.startswith('#'):
+                known.add(email)
+
+    return known
+
+
 def scan_pending_tasks(vault_path: str) -> list[dict]:
-    """Scan Needs_Action/ for FILE_*.md metadata files and return list of pending tasks."""
+    """Scan Needs_Action/ for pending task files (FILE_*.md and EMAIL_*.md)."""
     needs_action = Path(vault_path) / 'Needs_Action'
     tasks = []
 
     if not needs_action.exists():
         return tasks
 
-    for meta_file in needs_action.glob('FILE_*.md'):
-        content = meta_file.read_text(encoding='utf-8')
-        metadata = parse_frontmatter(content)
+    # Scan for both FILE_*.md and EMAIL_*.md
+    for pattern in ['FILE_*.md', 'EMAIL_*.md']:
+        for meta_file in needs_action.glob(pattern):
+            content = meta_file.read_text(encoding='utf-8')
+            metadata = parse_frontmatter(content)
 
-        if metadata.get('status') == 'pending':
-            # Find associated content file (same name without .md extension)
-            content_file = meta_file.with_suffix('')
-            if not content_file.suffix:
-                # Handle files like FILE_test.txt -> need to find the actual file
-                # The metadata file is FILE_test.md, content file is FILE_test.txt
-                possible_content = list(needs_action.glob(f"{meta_file.stem}.*"))
+            if metadata.get('status') == 'pending':
+                # Find associated content file (for FILE_ tasks)
                 content_file = None
-                for f in possible_content:
-                    if f.suffix != '.md':
-                        content_file = f
-                        break
+                if meta_file.name.startswith('FILE_'):
+                    possible_content = list(needs_action.glob(f"{meta_file.stem}.*"))
+                    for f in possible_content:
+                        if f.suffix != '.md':
+                            content_file = f
+                            break
 
-            tasks.append({
-                'meta_file': meta_file,
-                'content_file': content_file,
-                'metadata': metadata,
-                'meta_content': content
-            })
+                tasks.append({
+                    'meta_file': meta_file,
+                    'content_file': content_file,
+                    'metadata': metadata,
+                    'meta_content': content
+                })
 
     return tasks
 
@@ -61,18 +75,19 @@ def parse_frontmatter(content: str) -> dict:
     return metadata
 
 
-def check_approval_required(task_metadata: dict, file_content: str | None) -> tuple[bool, str]:
+def check_approval_required(task_metadata: dict, file_content: str | None, known_contacts: set[str] = None) -> tuple[bool, str]:
     """
     Apply Company Handbook rules to determine if approval is needed.
 
     Rules:
     - Payments over $100 → needs approval
-    - Emails to new contacts → needs approval
+    - Emails to/from new contacts → needs approval
     - Social media posts → needs approval
 
     Returns (needs_approval: bool, reason: str)
     """
     reasons = []
+    known_contacts = known_contacts or set()
 
     # Check task type
     task_type = task_metadata.get('type', '').lower()
@@ -81,10 +96,11 @@ def check_approval_required(task_metadata: dict, file_content: str | None) -> tu
     if 'social' in task_type or 'post' in task_type:
         reasons.append("Social media post requires approval")
 
-    # Check for emails to new contacts
-    if 'email' in task_type:
-        if 'new_contact' in task_metadata or task_metadata.get('new_contact') == 'true':
-            reasons.append("Email to new contact requires approval")
+    # Check for emails from unknown contacts
+    if task_type == 'email':
+        sender_email = task_metadata.get('sender_email', '').lower()
+        if sender_email and sender_email not in known_contacts:
+            reasons.append(f"Email from new contact: {sender_email}")
 
     # Check file content for payment amounts
     if file_content:
@@ -119,7 +135,7 @@ def check_approval_required(task_metadata: dict, file_content: str | None) -> tu
     return False, ""
 
 
-def process_task(vault_path: str, task: dict) -> dict:
+def process_task(vault_path: str, task: dict, known_contacts: set[str] = None) -> dict:
     """
     Process a single task.
 
@@ -138,7 +154,7 @@ def process_task(vault_path: str, task: dict) -> dict:
     content_file = task['content_file']
     metadata = task['metadata']
 
-    # Read content file if it exists
+    # Read content file if it exists (for FILE_ tasks)
     file_content = None
     if content_file and content_file.exists():
         try:
@@ -147,11 +163,22 @@ def process_task(vault_path: str, task: dict) -> dict:
             # Binary file - can't read as text
             file_content = None
 
+    # For EMAIL_ tasks, use the meta_content as file_content for payment detection
+    if metadata.get('type') == 'email' and not file_content:
+        file_content = task['meta_content']
+
     # Check approval requirements
-    needs_approval, reason = check_approval_required(metadata, file_content)
+    needs_approval, reason = check_approval_required(metadata, file_content, known_contacts)
+
+    # Determine task name based on type
+    if metadata.get('type') == 'email':
+        task_name = metadata.get('subject', meta_file.stem)
+    else:
+        task_name = metadata.get('original_name', meta_file.stem)
 
     result = {
-        'task_name': metadata.get('original_name', meta_file.stem),
+        'task_name': task_name,
+        'task_type': metadata.get('type', 'file'),
         'meta_file': meta_file,
         'content_file': content_file,
         'needs_approval': needs_approval,
@@ -252,12 +279,13 @@ def update_dashboard(vault_path: str, processed_tasks: list[dict]):
     pending_approvals = 0
 
     if needs_action.exists():
-        for meta_file in needs_action.glob('FILE_*.md'):
-            meta_content = meta_file.read_text(encoding='utf-8')
-            if 'status: pending_approval' in meta_content:
-                pending_approvals += 1
-            elif 'status: pending' in meta_content:
-                pending_count += 1
+        for pattern in ['FILE_*.md', 'EMAIL_*.md']:
+            for meta_file in needs_action.glob(pattern):
+                meta_content = meta_file.read_text(encoding='utf-8')
+                if 'status: pending_approval' in meta_content:
+                    pending_approvals += 1
+                elif 'status: pending' in meta_content:
+                    pending_count += 1
 
     # Update Quick Stats
     content = re.sub(
@@ -316,6 +344,11 @@ def main():
     done_folder = Path(vault_path) / 'Done'
     done_folder.mkdir(exist_ok=True)
 
+    # Load known contacts for email approval checks
+    known_contacts = load_known_contacts(vault_path)
+    if known_contacts:
+        print(f"Loaded {len(known_contacts)} known contact(s)")
+
     # Scan for pending tasks
     print("\nScanning for pending tasks...")
     tasks = scan_pending_tasks(vault_path)
@@ -330,10 +363,14 @@ def main():
     # Process each task
     processed = []
     for task in tasks:
-        task_name = task['metadata'].get('original_name', task['meta_file'].stem)
-        print(f"\nProcessing: {task_name}")
+        task_type = task['metadata'].get('type', 'file')
+        if task_type == 'email':
+            task_name = task['metadata'].get('subject', task['meta_file'].stem)
+        else:
+            task_name = task['metadata'].get('original_name', task['meta_file'].stem)
+        print(f"\nProcessing [{task_type}]: {task_name}")
 
-        result = process_task(vault_path, task)
+        result = process_task(vault_path, task, known_contacts)
         processed.append(result)
 
         if result['action'] == 'moved_to_done':
