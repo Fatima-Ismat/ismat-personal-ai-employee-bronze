@@ -1,0 +1,13 @@
+2026-02-09 23:47:57,549 - GmailWatcher - INFO - Starting Gmail Watcher (poll interval: 60s)
+2026-02-09 23:47:57,551 - GmailWatcher - INFO - Tasks will be created in: D:\AI_Employee_Vault\Needs_Action
+2026-02-09 23:47:57,554 - GmailWatcher - ERROR - Gmail credentials not found!
+Please download OAuth credentials from Google Cloud Console and save to:
+  C:\Users\user\.ai_employee\gmail_credentials.json
+
+Steps:
+1. Go to https://console.cloud.google.com/
+2. Create a project or select existing
+3. Enable Gmail API
+4. Create OAuth 2.0 credentials (Desktop app)
+5. Download JSON and save as: C:\Users\user\.ai_employee\gmail_credentials.json
+2026-02-09 23:47:57,556 - GmailWatcher - ERROR - Authentication failed. Exiting.

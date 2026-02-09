@@ -1,0 +1,8 @@
+INVOICE REQUEST
+
+Client: ABC Company
+Project: Website Development
+Amount: $250
+Due Date: 2026-02-15
+
+Please send invoice for completed milestone.
