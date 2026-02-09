@@ -1,0 +1,4 @@
+Invoice #12345
+Vendor: ABC Supplies
+Amount: $250.00
+Due Date: 2026-02-15
